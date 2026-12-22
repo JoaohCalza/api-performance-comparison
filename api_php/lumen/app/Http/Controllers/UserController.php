@@ -7,16 +7,29 @@ use Illuminate\Http\Request;
 
 class UserController extends Controller
 {
+    // Maior valor aceito pela coluna id (integer no PostgreSQL)
+    private const MAX_ID = 2147483647;
+
+    // Um id inválido ("abc", 99999999999) geraria erro de SQL no PostgreSQL,
+    // então é tratado como usuário inexistente.
+    private function findUser($id)
+    {
+        if (!ctype_digit((string) $id) || (int) $id > self::MAX_ID)
+            return null;
+
+        return User::find($id);
+    }
+
     // ===============================================
     // CREATE - POST /users
     // ===============================================
     public function create(Request $request)
     {
         $this->validate($request, [
-            'name'     => 'required',
-            'email'    => 'required|email|unique:users',
-            'user'     => 'required|unique:users',
-            'password' => 'required'
+            'name'     => 'required|string|max:255',
+            'email'    => 'required|string|email|max:255|unique:users',
+            'user'     => 'required|string|max:255|unique:users',
+            'password' => 'required|string'
         ]);
 
         $user = User::create([
@@ -42,7 +55,7 @@ class UserController extends Controller
     // ===============================================
     public function show($id)
     {
-        $user = User::find($id);
+        $user = $this->findUser($id);
 
         if (!$user)
             return response()->json(['error' => 'Not found'], 404);
@@ -55,15 +68,17 @@ class UserController extends Controller
     // ===============================================
     public function update(Request $request, $id)
     {
-        $user = User::find($id);
+        $user = $this->findUser($id);
 
         if (!$user)
             return response()->json(['error' => 'Not found'], 404);
 
         // Validação para email e user únicos, ignorando o próprio ID
         $this->validate($request, [
-            'email' => 'email|unique:users,email,' . $user->id,
-            'user'  => 'unique:users,user,' . $user->id 
+            'name'     => 'sometimes|required|string|max:255',
+            'email'    => 'sometimes|required|string|email|max:255|unique:users,email,' . $user->id,
+            'user'     => 'sometimes|required|string|max:255|unique:users,user,' . $user->id,
+            'password' => 'nullable|string'
         ]);
 
         // atualiza os campos permitidos
@@ -83,7 +98,7 @@ class UserController extends Controller
     // ===============================================
     public function delete($id)
     {
-        $user = User::find($id);
+        $user = $this->findUser($id);
 
         if (!$user)
             return response()->json(['error' => 'Not found'], 404);
