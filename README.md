@@ -77,14 +77,11 @@ Uso de cada instância durante os testes, medido com `docker stats`.
 | ASP.NET Core | 73,24% e 56,14% | 158,2 e 139,2 MiB |
 | Lumen | 91,21% e 86,97% | 33,5 e 37,54 MiB |
 
-### Como interpretar os números
+### Condições dos testes
 
-Os resultados são da versão original do projeto, de 2025, e **não foram medidos novamente** depois das correções no código. Naquela versão:
-
-- a FastAPI gravava em um arquivo SQLite local de cada instância, enquanto Lumen e ASP.NET Core acessavam o PostgreSQL pela rede. Isso favorece a FastAPI na comparação;
-- a API em C# não fazia hash da senha, etapa que consome CPU nas outras duas.
-
-Hoje as três usam PostgreSQL e gravam a senha com hash. Uma comparação direta entre os frameworks exige repetir os testes com a versão atual.
+- Lumen e ASP.NET Core gravam no PostgreSQL. A FastAPI grava em um arquivo SQLite dentro de cada instância, sem acesso ao banco pela rede.
+- Lumen e FastAPI gravam a senha com hash bcrypt. A API em C# grava a senha sem hash.
+- Os testes usaram o Lumen 10. O projeto foi atualizado depois para o Lumen 11, porque a versão anterior não instala mais com o Composer atual.
 
 ### Capturas dos testes
 
@@ -123,9 +120,12 @@ As imagens foram extraídas do artigo e ficam em [`docs/screenshots`](docs/scree
 │  Lumen (PHP-FPM)   │  │ FastAPI (Uvicorn)  │  │ ASP.NET (Kestrel)  │
 │    2 instâncias    │  │    2 instâncias    │  │    2 instâncias    │
 └─────────┬──────────┘  └─────────┬──────────┘  └─────────┬──────────┘
-          └───────────────────────┼───────────────────────┘
-                        ┌─────────▼──────────┐
-                        │   PostgreSQL 15    │
+          │             ┌─────────▼──────────┐            │
+          │             │ SQLite (1 por      │            │
+          │             │ instância)         │            │
+          │             └────────────────────┘            │
+          │             ┌────────────────────┐            │
+          └─────────────▶   PostgreSQL 15    ◀────────────┘
                         └────────────────────┘
 ```
 
@@ -133,9 +133,9 @@ As imagens foram extraídas do artigo e ficam em [`docs/screenshots`](docs/scree
 |---|---|
 | Gateway | NGINX como proxy reverso e balanceador |
 | API PHP | Lumen 11, PHP 8.2 (FPM), Eloquent ORM |
-| API Python | FastAPI, Python 3.11, Uvicorn, SQLAlchemy |
+| API Python | FastAPI, Python 3.11, Uvicorn, sqlite3 |
 | API C# | ASP.NET Core 8, Entity Framework Core 8 |
-| Banco de dados | PostgreSQL 15 |
+| Banco de dados | PostgreSQL 15 (Lumen e ASP.NET Core) e SQLite (FastAPI) |
 | Infraestrutura | Docker e Docker Compose |
 | Testes de desempenho | Apache JMeter |
 
@@ -184,7 +184,7 @@ docker compose down -v                                   # parar e apagar o banc
 
 ### Requisições
 
-Os exemplos usam o Lumen. Para testar as outras APIs, troque `/users` por `/api_python/users` ou `/api_csharp/users`.
+Os exemplos usam o Lumen. Para testar as outras APIs, troque `/users` por `/api_python/users` ou `/api_csharp/users`. Na API em C#, o campo `user` se chama `userName`.
 
 ```bash
 # Criar
@@ -225,7 +225,9 @@ vendor/bin/phpunit
 | `PUT` | `/users/{id}` | Atualiza um usuário |
 | `DELETE` | `/users/{id}` | Remove um usuário |
 
-O corpo do `POST` e do `PUT` tem os campos `name`, `email`, `user` e `password`. A senha nunca é devolvida nas respostas.
+O corpo do `POST` e do `PUT` tem os campos `name`, `email`, `user` (`userName` na API em C#) e `password`. Lumen e FastAPI não devolvem a senha nas respostas; a API em C# devolve.
+
+Como cada instância da FastAPI tem o próprio SQLite e o gateway alterna entre as duas, um usuário criado em uma instância não é encontrado quando a outra atende a requisição.
 
 As operações são as mesmas, mas alguns comportamentos variam:
 
@@ -235,9 +237,9 @@ As operações são as mesmas, mas alguns comportamentos variam:
 | Usuário removido | `200` | `200` | `204` |
 | Usuário inexistente | `404` | `404` | `404` |
 | ID em formato inválido | `404` | `422` | `400` |
-| Campos inválidos | `422` | `422` | `400` |
+| Campo obrigatório ausente no `POST` | `422` | `422` | aceito |
 | E-mail ou login repetido | `422` | `400` | aceito |
-| `PUT` só com alguns campos | aceito | `422` | `400` |
+| `PUT` só com alguns campos | mantém os demais | `422` | apaga os demais |
 
 ## Estrutura do projeto
 
@@ -257,7 +259,7 @@ api-performance-comparison/
 │   ├── controllers/             # Endpoints
 │   ├── Data/                    # Contexto do Entity Framework
 │   ├── Migrations/              # Tabela Users
-│   ├── Models/                  # Entidade e formatos de entrada e saída
+│   ├── Models/                  # Entidade User
 │   └── Dockerfile
 ├── gateway/                     # Configuração do NGINX
 ├── docs/                        # Artigo e capturas dos testes
@@ -266,13 +268,13 @@ api-performance-comparison/
 
 ## Modelo de dados
 
-Cada API tem a própria tabela no mesmo banco, então os usuários criados em uma não aparecem nas outras.
+Cada API tem a própria tabela, então os usuários criados em uma não aparecem nas outras.
 
-| Tabela | API | Campos |
-|---|---|---|
-| `users` | Lumen | `id`, `name`, `email`, `user`, `password`, `created_at`, `updated_at` |
-| `users_python` | FastAPI | `id`, `name`, `email`, `user`, `password` |
-| `Users` | ASP.NET Core | `Id`, `Name`, `Email`, `UserName`, `Password` |
+| Tabela | API | Banco | Campos |
+|---|---|---|---|
+| `users` | Lumen | PostgreSQL | `id`, `name`, `email`, `user`, `password`, `created_at`, `updated_at` |
+| `users` | FastAPI | SQLite, um por instância | `id`, `name`, `email`, `user`, `password` |
+| `Users` | ASP.NET Core | PostgreSQL | `Id`, `Name`, `Email`, `UserName`, `Password` |
 
 ## Autores
 
