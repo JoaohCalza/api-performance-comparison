@@ -67,6 +67,7 @@ def create_user(user: User):
         conn.commit()
         user_id = c.lastrowid
     except sqlite3.IntegrityError as e:
+        conn.rollback()  # libera o banco para as próximas escritas
         raise HTTPException(status_code=400, detail=str(e))
     finally:
         conn.close()
@@ -112,6 +113,7 @@ def update_user(id: int, updated_user: User):
         """, (updated_user.name, updated_user.email, updated_user.user, hashed_password, id))
         conn.commit()
     except sqlite3.IntegrityError as e:
+        conn.rollback()  # libera o banco para as próximas escritas
         raise HTTPException(status_code=400, detail=str(e))
     finally:
         conn.close()
